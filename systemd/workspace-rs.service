@@ -1,0 +1,20 @@
+[Unit]
+Description=Monitor groups and workspace placement
+PartOf=graphical-session.target
+After=graphical-session.target
+# A config with errors, or a Hyprland that has gone, ends the daemon at once.
+# Give up after five tries instead of trying for ever.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+# Runs the user's own build if there is one, else the installed package. `env`
+# replaces itself with workspace-rs, so signals reach the daemon.
+ExecStart=/usr/bin/env PATH=%h/.local/bin:/usr/local/bin:/usr/bin workspace-rs daemon
+SyslogIdentifier=workspace-rs
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+
+# No [Install] section: Hyprland starts this unit, after it has given systemd
+# WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE. See the README.
