@@ -1845,7 +1845,10 @@ name = "second"
         let shut = Snapshot::new(vec![off(panel.clone()), samsung.clone()]);
         let t = compute_target(&spec_cfg(), &shut, false);
         assert_eq!(position_of(&t, "eDP-1"), (100, 1490));
-        assert_eq!(layout_stages(&shut, &t.heads), [t.heads.clone()]);
+        assert_eq!(
+            layout_stages(&shut, &t.heads),
+            std::slice::from_ref(&t.heads)
+        );
 
         // Off is still off, and a panel in such a mode follows the lid.
         let mut dark = samsung.clone();

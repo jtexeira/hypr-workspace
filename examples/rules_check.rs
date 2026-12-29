@@ -65,8 +65,13 @@ impl Live {
     }
 }
 
+/// Whether a JSON field holds the workspace as text, not as a number.
+fn names_ours(field: &Value) -> bool {
+    field.as_str() == Some(WORKSPACE.to_string().as_str())
+}
+
 fn is_ours(rule: &Value) -> bool {
-    rule["workspaceString"] == WORKSPACE.to_string()
+    names_ours(&rule["workspaceString"])
 }
 
 /// Why the check must not run, from the read-only queries.
@@ -76,7 +81,7 @@ fn refusal(
     workspaces: &[Value],
     rules: &[Value],
 ) -> Option<String> {
-    let id = |w: &Value| w["id"] == WORKSPACE || w["name"] == WORKSPACE.to_string();
+    let id = |w: &Value| w["id"] == WORKSPACE || names_ours(&w["name"]);
     if !errors.is_empty() {
         return Some(format!(
             "Hyprland reports config errors, which this check would clear: {errors:?}"
