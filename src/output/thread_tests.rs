@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -761,6 +762,45 @@ fn reset_on_a_still_screen_asks_for_a_frame() {
     r.fake.set_on_apply(OnApply::Still);
     assert_eq!(r.release_now(reset()), Released::Clear);
     assert_eq!(r.fake.redraws(), before + 1);
+}
+
+/// Applies while the compositor keeps sending events that wake the thread.
+fn apply_among_other_events(r: &Rig, target: &HeadsTarget) -> ApplyOutcome {
+    let (over, fake) = (AtomicBool::new(false), &r.fake);
+    thread::scope(|s| {
+        s.spawn(|| {
+            while !over.load(Ordering::SeqCst) {
+                fake.done();
+                thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let outcome = r.apply_now(target);
+        over.store(true, Ordering::SeqCst);
+        outcome
+    })
+}
+
+/// A frame that comes before the compositor has the configuration is lost.
+#[test]
+fn the_frame_is_asked_for_after_the_compositor_took_the_configuration() {
+    let r = rig(LONG);
+    let target = moved(&r.snap(), "DP-2", 2500);
+    r.fake.set_on_apply(OnApply::Still);
+    r.fake.take_requests_late(Duration::from_millis(20));
+    assert_eq!(
+        apply_among_other_events(&r, &target),
+        ApplyOutcome::Verified
+    );
+    assert_eq!(r.fake.redraws(), 1);
+}
+
+#[test]
+fn a_frame_is_asked_for_only_once() {
+    let r = rig(SHORT);
+    let target = moved(&r.snap(), "DP-2", 2500);
+    r.fake.set_on_apply(OnApply::Blank);
+    assert_eq!(apply_among_other_events(&r, &target), ApplyOutcome::Timeout);
+    assert_eq!(r.fake.redraws(), 1);
 }
 
 #[test]

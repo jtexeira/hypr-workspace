@@ -84,6 +84,8 @@ impl Session {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let commands = UnixListener::bind(hypr.join(".socket.sock")).unwrap();
         let log = requests.clone();
+        let wayland = Fake::start(heads);
+        let screens = wayland.clone();
         let unlocked = Arc::new(AtomicUsize::new(0));
         let (count, runtime) = (unlocked.clone(), dir.path().to_path_buf());
         thread::spawn(move || {
@@ -101,6 +103,9 @@ impl Session {
                     count.fetch_add(1, Ordering::SeqCst);
                 }
                 log.lock().unwrap().push((at, request.clone()));
+                if request.starts_with("r/") {
+                    screens.redraw();
+                }
                 let _ = conn.write_all(hyprland_reply(&request).as_bytes());
             }
         });
@@ -115,7 +120,7 @@ impl Session {
         Session {
             system_bus: format!("unix:path={}/no-bus", dir.path().display()),
             dir,
-            wayland: Fake::start(heads),
+            wayland,
             requests,
             unlocked,
             events,
@@ -401,12 +406,20 @@ fn apply_without_a_daemon_does_the_work_itself() {
     assert!(start.elapsed() >= Duration::from_millis(500));
     assert_eq!(s.position("DP-2"), (1920, 0));
     assert!(s.sent("eval hl.dispatch(") > 0);
-    // The rules make Hyprland look at the monitors again, with the next frame.
-    assert_eq!(s.requests.lock().unwrap().last().unwrap().1, "r/version");
     assert_eq!(s.sent("repl"), 0);
     assert_eq!(s.unlocked.load(Ordering::SeqCst), 0);
     // The lock is free again.
     assert_eq!(s.run(&["apply"]).code, Some(0));
+}
+
+#[test]
+fn apply_gets_through_on_a_still_screen() {
+    let s = Session::with_config(CONFIG);
+    s.wayland.set_on_apply(OnApply::Still);
+    let e = s.run(&["apply"]);
+    assert_eq!(e.code, Some(0), "{e:?}");
+    assert_eq!(s.position("DP-2"), (1920, 0));
+    assert_eq!(s.sent("r/version"), 1);
 }
 
 #[test]
@@ -569,6 +582,9 @@ fn apply_fails_when_no_group_matches() {
     fs::write(s.config(), CONFIG).unwrap();
     says_so(&s.run(&["apply"]));
     assert_eq!(s.wayland.log(), Vec::<&str>::new());
+    // It makes Hyprland work its monitor rules out again, and that would undo
+    // a layout made by hand.
+    assert_eq!(s.sent("r/"), 0);
     signal(&child, "TERM");
     assert_eq!(finish(child).code, Some(0));
 }

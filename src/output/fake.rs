@@ -139,6 +139,8 @@ struct Inner {
     /// `(peer, configuration)` that gets its result on the next frame.
     waiting: Option<(usize, u32)>,
     redraws: usize,
+    /// Before each request is handled.
+    slowness: Duration,
     /// Plugged right after the first connection's first `done`.
     late: Option<FakeHead>,
     /// `(peer, request)` for every configuration request and release.
@@ -200,6 +202,7 @@ impl Fake {
             unanswered: None,
             waiting: None,
             redraws: 0,
+            slowness: Duration::ZERO,
             late,
             log: Vec::new(),
             serial: 0,
@@ -376,16 +379,23 @@ impl Fake {
         i.frame();
     }
 
-    /// Draws a frame, as a refresh of its state makes Hyprland do.
+    /// Works the rules out and draws a frame, as a refresh of its state makes
+    /// Hyprland do.
     pub fn redraw(&self) {
         let mut i = self.lock();
         i.redraws += 1;
-        if i.scheduled && i.on_apply != OnApply::Blank {
+        i.scheduled = true;
+        if i.on_apply != OnApply::Blank {
             i.evaluate();
         }
         if let Some((p, config)) = i.waiting.take() {
             i.peers[p].send(config, 0, &[]);
         }
+    }
+
+    /// Waits this long before it handles each request from now on.
+    pub fn take_requests_late(&self, by: Duration) {
+        self.lock().slowness = by;
     }
 
     /// How often [`Fake::redraw`] was called.
@@ -537,6 +547,8 @@ fn client_loop(mut stream: UnixStream, peer: usize, inner: &Mutex<Inner>) {
             .chunks(4)
             .map(|c| u32::from_ne_bytes(c.try_into().unwrap()))
             .collect();
+        let slowness = inner.lock().unwrap().slowness;
+        thread::sleep(slowness);
         let mut i = inner.lock().unwrap();
         if peer < i.deaf_from {
             i.request(peer, object, word & 0xffff, &args);
