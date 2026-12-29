@@ -764,8 +764,8 @@ fn reset_on_a_still_screen_asks_for_a_frame() {
     assert_eq!(r.fake.redraws(), before + 1);
 }
 
-/// Applies while the compositor keeps sending events that wake the thread.
-fn apply_among_other_events(r: &Rig, target: &HeadsTarget) -> ApplyOutcome {
+/// Runs `ask` while the compositor keeps sending events that wake the thread.
+fn among_other_events<T>(r: &Rig, ask: impl FnOnce() -> T) -> T {
     let (over, fake) = (AtomicBool::new(false), &r.fake);
     thread::scope(|s| {
         s.spawn(|| {
@@ -774,9 +774,9 @@ fn apply_among_other_events(r: &Rig, target: &HeadsTarget) -> ApplyOutcome {
                 thread::sleep(Duration::from_millis(2));
             }
         });
-        let outcome = r.apply_now(target);
+        let answer = ask();
         over.store(true, Ordering::SeqCst);
-        outcome
+        answer
     })
 }
 
@@ -788,7 +788,7 @@ fn the_frame_is_asked_for_after_the_compositor_took_the_configuration() {
     r.fake.set_on_apply(OnApply::Still);
     r.fake.take_requests_late(Duration::from_millis(20));
     assert_eq!(
-        apply_among_other_events(&r, &target),
+        among_other_events(&r, || r.apply_now(&target)),
         ApplyOutcome::Verified
     );
     assert_eq!(r.fake.redraws(), 1);
@@ -796,11 +796,14 @@ fn the_frame_is_asked_for_after_the_compositor_took_the_configuration() {
 
 #[test]
 fn a_frame_is_asked_for_only_once() {
-    let r = rig(SHORT);
+    // Runs out, but the compositor has to take the configuration before that.
+    let r = rig(Duration::from_secs(3));
     let target = moved(&r.snap(), "DP-2", 2500);
     r.fake.set_on_apply(OnApply::Blank);
-    assert_eq!(apply_among_other_events(&r, &target), ApplyOutcome::Timeout);
-    assert_eq!(r.fake.redraws(), 1);
+    let applied = among_other_events(&r, || r.apply_now(&target));
+    assert_eq!((applied, r.fake.redraws()), (ApplyOutcome::Timeout, 1));
+    let released = among_other_events(&r, || r.release_now(reset()));
+    assert_eq!((released, r.fake.redraws()), (Released::Unconfirmed, 2));
 }
 
 #[test]
