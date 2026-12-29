@@ -743,6 +743,35 @@ fn reset_without_a_result_is_unconfirmed_and_keeps_its_hold() {
     }
 }
 
+/// On a still screen Hyprland draws no frame, and without one it neither
+/// changes the outputs nor sends a result.
+#[test]
+fn apply_on_a_still_screen_asks_for_a_frame() {
+    let r = rig(LONG);
+    r.fake.set_on_apply(OnApply::Still);
+    let target = moved(&r.snap(), "DP-2", 2500);
+    assert_eq!(r.apply_now(&target), ApplyOutcome::Verified);
+    assert_eq!((r.x_of("DP-2"), r.fake.redraws()), (2500, 1));
+}
+
+#[test]
+fn reset_on_a_still_screen_asks_for_a_frame() {
+    let r = held_rig();
+    let before = r.fake.redraws();
+    r.fake.set_on_apply(OnApply::Still);
+    assert_eq!(r.release_now(reset()), Released::Clear);
+    assert_eq!(r.fake.redraws(), before + 1);
+}
+
+#[test]
+fn refused_apply_asks_for_no_frame() {
+    let r = rig(LONG);
+    let target = live(&r.snap());
+    let gen = r.shared.bump();
+    assert_eq!(r.out.apply(&target, None, gen - 1), ApplyOutcome::Stale);
+    assert_eq!(r.fake.redraws(), 0);
+}
+
 #[test]
 fn stale_release_does_nothing() {
     let r = held_rig();

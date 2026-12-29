@@ -1249,7 +1249,7 @@ fn print_heads(snap: &Snapshot) {
 fn snapshot_cmd() -> Result<()> {
     let shared = Shared::default();
     let (tx, _events) = mpsc::channel();
-    let outputs = spawn(shared.clone(), tx, VERIFY_TIMEOUT)?;
+    let outputs = spawn(shared.clone(), tx, Box::new(|| {}), VERIFY_TIMEOUT)?;
     let (gen, snap) = read_coherent(&shared, &outputs)?;
     out!("snapshot at generation {gen}: {} head(s)", snap.heads.len());
     print_heads(&snap);
@@ -1299,7 +1299,7 @@ fn apply_test(target: &str) -> Result<()> {
     }
     let shared = Shared::default();
     let (tx, events) = mpsc::channel();
-    let outputs = spawn(shared.clone(), tx, VERIFY_TIMEOUT)?;
+    let outputs = spawn(shared.clone(), tx, Box::new(|| {}), VERIFY_TIMEOUT)?;
     let (gen, snap) = read_coherent(&shared, &outputs)?;
     out!("before, generation {gen}:");
     print_heads(&snap);

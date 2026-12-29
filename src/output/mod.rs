@@ -364,6 +364,14 @@ impl Hook {
     }
 }
 
+/// Makes the compositor draw a frame. Hyprland only notes a configuration,
+/// and works it out and confirms it with the next frame of any monitor. On a
+/// still screen, such as a locked one, there may be none for a long time.
+///
+/// The output thread calls it once for each configuration, after the
+/// compositor has taken that, so it must return soon.
+pub type Redraw = Box<dyn Fn() + Send>;
+
 type ReadHeads = Arc<dyn Fn(Duration) -> Result<Snapshot> + Send + Sync>;
 
 /// One call on its way to the output thread.
@@ -387,6 +395,8 @@ struct Flight {
     token: u32,
     config: ZwlrOutputConfigurationV1,
     deadline: Instant,
+    /// The [`Redraw`] is still to come.
+    undrawn: bool,
 }
 
 /// The daemon's end of the output thread. Dropping it ends the thread.
@@ -472,9 +482,13 @@ impl Outputs for OutputHandle {
 /// covers them. When the connection is lost later, or a release cannot open
 /// the next one, the thread sends [`DaemonEvent::Fatal`] and ends; from then
 /// on `snapshot` fails, `apply` returns `Failed` and `release` returns `NotDone`.
+///
+/// `redraw` is for a compositor that takes over a configuration only with the
+/// next frame it draws, see [`Redraw`].
 pub fn spawn(
     shared: Shared,
     events: Sender<DaemonEvent>,
+    redraw: Redraw,
     verify_timeout: Duration,
 ) -> Result<OutputHandle> {
     spawn_with(
@@ -482,6 +496,7 @@ pub fn spawn(
         Arc::new(read_heads),
         shared,
         events,
+        redraw,
         Limits {
             result: verify_timeout,
             connect: CONNECT_TIMEOUT,
@@ -503,6 +518,7 @@ fn spawn_with(
     read: ReadHeads,
     shared: Shared,
     events: Sender<DaemonEvent>,
+    redraw: Redraw,
     limits: Limits,
 ) -> Result<OutputHandle> {
     let view = Arc::new(Mutex::new(View::default()));
@@ -537,8 +553,17 @@ fn spawn_with(
             // Owned here and not by `serve`, so that an error or a panic
             // there does not drop it.
             let mut current = None;
-            let run =
-                AssertUnwindSafe(|| serve(client, &connect, &queue, &woken, &mut current, limits));
+            let run = AssertUnwindSafe(|| {
+                serve(
+                    client,
+                    &connect,
+                    &queue,
+                    &woken,
+                    &mut current,
+                    &redraw,
+                    limits,
+                )
+            });
             let end =
                 catch_unwind(run).unwrap_or_else(|_| Err(anyhow!("the output thread panicked")));
             if let Err(e) = end {
@@ -564,6 +589,7 @@ fn serve(
     queue: &Receiver<Request>,
     woken: &UnixStream,
     current: &mut Option<Request>,
+    redraw: &Redraw,
     limits: Limits,
 ) -> Result<()> {
     let mut token = 0;
@@ -577,6 +603,10 @@ fn serve(
                 answer(current, reply);
             }
         }
+        if let Some(f) = flight.as_mut().filter(|f| f.undrawn && client.received()) {
+            f.undrawn = false;
+            redraw();
+        }
         while flight.is_none() {
             match queue.try_recv() {
                 Ok(request) => {
@@ -587,7 +617,7 @@ fn serve(
                         Ask::Release(how) => {
                             let reply;
                             (client, reply) =
-                                release(client, connect, how, request, token, limits)?;
+                                release(client, connect, how, request, token, redraw, limits)?;
                             Err(reply)
                         }
                     };
@@ -686,10 +716,12 @@ fn begin(
     }
     // From here on outputs change, so nothing may come in between.
     client.commit(&config, &plan)?;
+    client.sync();
     Ok(Ok(Flight {
         token,
         config,
         deadline: Instant::now() + limits.result,
+        undrawn: true,
     }))
 }
 
@@ -706,6 +738,7 @@ fn release(
     how: &Release,
     request: &Request,
     token: u32,
+    redraw: &Redraw,
     limits: Limits,
 ) -> Result<(Client, Reply)> {
     if let Some(reply) = refusal(&mut client, request)? {
@@ -723,7 +756,7 @@ fn release(
     if kept.is_empty() {
         return Ok((client, Reply::Succeeded));
     }
-    if !reset(&mut client, &kept, token, limits)? {
+    if !reset(&mut client, &kept, token, redraw, limits)? {
         return Ok((client, Reply::NoResult));
     }
     let keeps_panels = kept.iter().any(|c| panels.contains(c));
@@ -801,7 +834,13 @@ fn replace(mut client: Client, connect: &Connect, limits: Limits) -> Result<Clie
 /// of this process on top except that `kept` stays on. The other heads are
 /// left out, because `disable_head` would hold them off; Hyprland accepts
 /// that. `false` when the compositor did not say that it is done.
-fn reset(client: &mut Client, kept: &BTreeSet<String>, token: u32, limits: Limits) -> Result<bool> {
+fn reset(
+    client: &mut Client,
+    kept: &BTreeSet<String>,
+    token: u32,
+    redraw: &Redraw,
+    limits: Limits,
+) -> Result<bool> {
     let state = &client.state;
     let serial = state.last.as_ref().context("no head state")?.serial;
     let heads = kept.iter().filter_map(|c| state.tracker.head_id(c));
@@ -809,12 +848,18 @@ fn reset(client: &mut Client, kept: &BTreeSet<String>, token: u32, limits: Limit
     let config = client.configure(&plan, serial, token);
     let config = config.context("a head object is gone")?;
     client.commit(&config, &plan)?;
+    client.sync();
     #[cfg(test)]
     client.state.link.hook.reach(Point::Resetting);
     let deadline = Instant::now() + limits.result;
+    let mut undrawn = true;
     let reply = loop {
         if let Some(reply) = settle(token, client.state.result, Instant::now(), deadline) {
             break reply;
+        }
+        if undrawn && client.received() {
+            undrawn = false;
+            redraw();
         }
         client.step(deadline, None)?;
     };
@@ -855,7 +900,9 @@ pub(crate) fn spawn_on(
     let limits = Limits { result, connect };
     let connect = fake.connect();
     let read = Arc::new(move |t| read_heads_via(Arc::clone(&connect), t));
-    spawn_with(fake.connect(), read, shared, events, limits).unwrap()
+    let screens = fake.clone();
+    let redraw = Box::new(move || screens.redraw());
+    spawn_with(fake.connect(), read, shared, events, redraw, limits).unwrap()
 }
 
 #[cfg(test)]

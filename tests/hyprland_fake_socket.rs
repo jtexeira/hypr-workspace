@@ -415,3 +415,10 @@ fn socket2_reload_event_is_forwarded() {
     drop(conn);
     assert!(matches!(rx.recv_timeout(wait), Ok(DaemonEvent::Fatal(_))));
 }
+
+#[test]
+fn redraw_refreshes_the_state_and_nothing_else() {
+    let fake = Fake::new(|_| "Hyprland 0.57.2".into());
+    fake.client().redraw().unwrap();
+    assert_eq!(fake.taken(), ["r/version"]);
+}

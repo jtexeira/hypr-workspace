@@ -167,9 +167,16 @@ impl Client {
         Ok(())
     }
 
-    fn sync(&mut self) {
+    /// Asks for a sign that everything sent so far was handled, see
+    /// [`Client::received`].
+    pub fn sync(&mut self) {
         self.conn.display().sync(&self.queue.handle(), ());
         self.state.syncs += 1;
+    }
+
+    /// Every [`Client::sync`] was answered.
+    pub fn received(&self) -> bool {
+        self.state.syncs == 0
     }
 
     /// Queues the first requests; nothing is sent or read yet.

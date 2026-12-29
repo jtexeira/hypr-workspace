@@ -70,6 +70,9 @@ pub enum OnApply {
     /// Nothing is rendered: what is asked for is saved, but no rule is worked
     /// out and no result comes until this ends.
     Blank,
+    /// As `Succeed`, but nothing on the screens changes, so the next frame,
+    /// and with it the result, only comes with [`Fake::redraw`].
+    Still,
 }
 
 enum Object {
@@ -133,6 +136,9 @@ struct Inner {
     offer_manager: bool,
     /// The last configuration of the first connection left without a result.
     unanswered: Option<u32>,
+    /// `(peer, configuration)` that gets its result on the next frame.
+    waiting: Option<(usize, u32)>,
+    redraws: usize,
     /// Plugged right after the first connection's first `done`.
     late: Option<FakeHead>,
     /// `(peer, request)` for every configuration request and release.
@@ -192,6 +198,8 @@ impl Fake {
             deaf_from: usize::MAX,
             offer_manager: true,
             unanswered: None,
+            waiting: None,
+            redraws: 0,
             late,
             log: Vec::new(),
             serial: 0,
@@ -366,6 +374,23 @@ impl Fake {
         let mut i = self.lock();
         i.scheduled = true;
         i.frame();
+    }
+
+    /// Draws a frame, as a refresh of its state makes Hyprland do.
+    pub fn redraw(&self) {
+        let mut i = self.lock();
+        i.redraws += 1;
+        if i.scheduled && i.on_apply != OnApply::Blank {
+            i.evaluate();
+        }
+        if let Some((p, config)) = i.waiting.take() {
+            i.peers[p].send(config, 0, &[]);
+        }
+    }
+
+    /// How often [`Fake::redraw`] was called.
+    pub fn redraws(&self) -> usize {
+        self.lock().redraws
     }
 
     /// `done` on every connection.
@@ -565,7 +590,7 @@ impl Inner {
     }
 
     fn frame(&mut self) {
-        if self.scheduled && self.on_apply != OnApply::Blank {
+        if self.scheduled && !matches!(self.on_apply, OnApply::Blank | OnApply::Still) {
             self.evaluate();
         }
     }
@@ -740,7 +765,7 @@ impl Inner {
         self.configurations.push(asked);
         if matches!(
             self.on_apply,
-            OnApply::Succeed | OnApply::Mute | OnApply::Blank
+            OnApply::Succeed | OnApply::Mute | OnApply::Blank | OnApply::Still
         ) {
             for (name, set) in entries {
                 let Some(set) = set else { continue };
@@ -756,6 +781,10 @@ impl Inner {
         self.serial += 1;
         let (manager, serial) = (self.peers[p].manager, self.serial);
         self.peers[p].send(manager, 1, &[serial]);
+        if self.on_apply == OnApply::Still {
+            self.waiting = Some((p, config));
+            return;
+        }
         let reached = self.scheduled;
         self.frame();
         match self.on_apply {
@@ -764,6 +793,7 @@ impl Inner {
             OnApply::Fail => self.peers[p].send(config, 1, &[]),
             OnApply::Cancel => self.peers[p].send(config, 2, &[]),
             OnApply::Mute | OnApply::Ignore | OnApply::Blank => self.unanswered = Some(config),
+            OnApply::Still => unreachable!("returned above"),
         }
     }
 }

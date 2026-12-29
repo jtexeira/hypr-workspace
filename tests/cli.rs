@@ -401,6 +401,8 @@ fn apply_without_a_daemon_does_the_work_itself() {
     assert!(start.elapsed() >= Duration::from_millis(500));
     assert_eq!(s.position("DP-2"), (1920, 0));
     assert!(s.sent("eval hl.dispatch(") > 0);
+    // The rules make Hyprland look at the monitors again, with the next frame.
+    assert_eq!(s.requests.lock().unwrap().last().unwrap().1, "r/version");
     assert_eq!(s.sent("repl"), 0);
     assert_eq!(s.unlocked.load(Ordering::SeqCst), 0);
     // The lock is free again.

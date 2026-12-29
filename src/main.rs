@@ -220,8 +220,15 @@ fn connect(
     shared: Shared,
     tx: Sender<DaemonEvent>,
 ) -> Result<Daemon<OutputHandle, Hyprland, DesktopNotifier>> {
-    let outputs = output::spawn(shared.clone(), tx.clone(), verify_timeout(&cfg.settings))
-        .context("connecting to the output manager")?;
+    let screens = Hyprland::from_env()?;
+    let redraw = Box::new(move || draw(&screens));
+    let outputs = output::spawn(
+        shared.clone(),
+        tx.clone(),
+        redraw,
+        verify_timeout(&cfg.settings),
+    )
+    .context("connecting to the output manager")?;
     lid::spawn(shared.clone(), tx)?;
     Ok(Daemon::new(
         cfg,
@@ -230,6 +237,15 @@ fn connect(
         DesktopNotifier::default(),
         shared,
     ))
+}
+
+/// Has Hyprland draw a frame, because it takes over monitor changes only then.
+/// It draws by itself too when something on the screens changes, so an error
+/// here does not have to matter.
+fn draw(hypr: &Hyprland) {
+    if let Err(e) = hypr.redraw() {
+        log::warn!("Hyprland was not asked to draw: {e:#}");
+    }
 }
 
 /// SIGHUP reloads the config. SIGTERM and SIGINT end the process with 0 at
@@ -280,6 +296,7 @@ fn apply_alone() -> Result<()> {
     let mut daemon = connect(cfg, hypr, Shared::default(), tx)?;
     daemon.stays = false;
     let done = run_until_done(|| daemon.run_once(Reason::Explicit), &rx, pause);
+    draw(&Hyprland::from_env()?);
     thread::sleep(SETTLE);
     drop(daemon);
     done?;

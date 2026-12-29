@@ -27,6 +27,8 @@ use crate::plan::{RuleSpec, WsAction, WsState};
 /// For one whole request: connect, write and read. Hyprland answers from its
 /// main loop, which a mode change can keep busy for a while.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// For [`Hyprland::redraw`], which the output thread waits for.
+const REDRAW_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long one wait on the event socket lasts. Silence there is normal, so
 /// the end of a wait only starts the next one.
 const EVENT_WAIT: Duration = Duration::from_secs(30);
@@ -78,7 +80,7 @@ impl Hyprland {
 
     /// Sends one request and returns the reply. After a timeout the closed
     /// connection makes Hyprland drop a request it has not read yet.
-    fn request(&self, cmd: &str) -> Result<String> {
+    fn request(&self, cmd: &str, timeout: Duration) -> Result<String> {
         ensure!(
             cmd.len() <= MAX_REQUEST,
             "a request of {} bytes is too long for Hyprland",
@@ -86,7 +88,7 @@ impl Hyprland {
         );
         // `{:?}` keeps each entry on one line.
         log::debug!("to Hyprland: {:?}", start_of(cmd, 200));
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + timeout;
         let mut conn = connect(self.sock.clone(), deadline)?;
         conn.set_write_timeout(Some(time_left(deadline)?))?;
         conn.write_all(cmd.as_bytes())
@@ -112,8 +114,17 @@ impl Hyprland {
         Ok(reply)
     }
 
+    /// Makes Hyprland draw every monitor again, which also takes over output
+    /// configurations that wait for a frame. `r/` refreshes its state after a
+    /// command, here one that changes nothing.
+    pub fn redraw(&self) -> Result<()> {
+        self.request("r/version", REDRAW_TIMEOUT).map(drop)
+    }
+
     fn query<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
-        let reply = self.request(name).with_context(|| name.to_string())?;
+        let reply = self
+            .request(name, self.timeout)
+            .with_context(|| name.to_string())?;
         serde_json::from_str(&reply)
             .with_context(|| format!("{name}: unexpected reply {:?}", start_of(&reply, 300)))
     }
@@ -121,7 +132,7 @@ impl Hyprland {
     /// Runs Lua code that changes something. Any reply but `ok` is an error
     /// or a warning.
     fn eval(&self, code: &str) -> Result<()> {
-        let reply = self.request(&format!("eval {code}"))?;
+        let reply = self.request(&format!("eval {code}"), self.timeout)?;
         ensure!(
             reply == "ok",
             "Hyprland replied {:?} instead of \"ok\"",
@@ -251,7 +262,7 @@ impl WorkspaceBackend for Hyprland {
 
     fn owned_rules(&self) -> Result<Vec<(String, bool)>> {
         // `eval` drops the values the code returns.
-        let reply = self.request(&format!("repl {}", owned_rules_script()))?;
+        let reply = self.request(&format!("repl {}", owned_rules_script()), self.timeout)?;
         parse_owned_rules(&reply)
             .with_context(|| format!("owned rules: unexpected reply {:?}", start_of(&reply, 300)))
     }
