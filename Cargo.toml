@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.89"
 license = "MIT"
 description = "Monitor groups and workspace placement for Wayland compositors (Hyprland first)"
-exclude = ["docs/"]
+exclude = ["docs/superpowers/"]
 
 [lib]
 name = "workspace_rs"
